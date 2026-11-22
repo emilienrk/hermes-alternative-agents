@@ -25,6 +25,7 @@ conversation), and handing a conversation from Hermes to an agent and back.
 - [The agents](#the-agents)
 - [Presets](#presets)
 - [Scheduled tasks](#scheduled-tasks)
+- [Webhooks](#webhooks)
 - [Install](#install)
 - [Settings](#settings)
 - [Security](#security)
@@ -213,6 +214,28 @@ answer that is just `[SILENT]` sends nothing, for checks that should only speak 
 wrong. `when` takes Hermes' schedule forms: `every day at 8am`, `weekdays at 7am`, `0 7 * * 1-5`,
 `every 6h`, `in 2h` (once), read in Hermes' timezone (`timezone` in `config.yaml`).
 
+## Webhooks
+
+An application can reach an agent through a Hermes webhook route: Hermes receives the POST and checks its
+signature, then the plugin hands the event to the agent the `webhooks` setting names for that route,
+before Hermes' LLM runs. Routes not listed stay Hermes'.
+
+```bash
+hermes webhook subscribe agy --deliver telegram --deliver-chat-id <chat id>   # POST /webhooks/agy
+```
+```yaml
+plugins:
+  entries:
+    alternative-agents:
+      settings:
+        webhooks: {agy: agy}   # route name: agy, claude or opencode
+```
+
+Each event runs in a new conversation, next to the chat's turns (one event at a time per agent), and
+its answer arrives in Telegram marked `🔔 <route>`. A reply to that answer goes to the main
+conversation with the answer quoted. The route's prompt template, filters and script apply as for
+Hermes; without a template the agent gets the payload as JSON.
+
 ## Install
 
 Requirements:
@@ -265,6 +288,7 @@ Under `plugins.entries.alternative-agents.settings` in `config.yaml` (also edita
 | `chat_id` | — | **Required.** The only Telegram chat routed to the agents. Nothing is routed while it's empty. |
 | `user_name` | `the user` | How the agents' context refers to you. |
 | `backends` | `[agy]` | Agents reachable from Telegram: `agy`, `claude`, `opencode`. |
+| `webhooks` | `{}` | Hermes webhook routes answered by an agent: `{route name: agy, claude or opencode}` ([Webhooks](#webhooks)). |
 | `presets` | `{}` | Per-preset settings: `backend`, `banner`, `description`, `bare` (opencode, default `true`). |
 | `machine_notes` | — | Free text about the machine added to the agents' context. |
 | `skip_skills` | `[]` | Hermes skill names hidden from the agents. |

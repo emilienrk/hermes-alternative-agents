@@ -40,6 +40,8 @@ SUMMARY_MAX_LINES = 12
 STATUS_ACTIONS = 5
 INBOX_KEEP_DAYS = 30
 RECAP_TURNS = 6
+WEBHOOK_HEAD = ("(Event received on the Hermes webhook route \"{route}\": sent by an application, not typed by "
+                "{user}. Your answer goes to {user}'s Telegram chat.)\n\n")
 TRANSIENT_RETRY_S = 5
 BTW_RECAP_TURNS = 4
 BTW_HEAD = ("Side question (\"btw\"): {user} asks this alongside the main conversation, which another {agent} "
@@ -236,6 +238,8 @@ class Agent:
         self.run = None
         self.side_run = None
         self.side_lock = None
+        self.hook_runs = set()
+        self.hook_lock = None
 
     @property
     def mark(self):
@@ -331,7 +335,7 @@ class Agent:
                 asyncio.get_running_loop().create_task(react(job.message_id, None))
         self.queue.clear()
         running = False
-        for run in (self.run, self.side_run):
+        for run in (self.run, self.side_run, *self.hook_runs):
             if run is None:
                 continue
             running = True
@@ -737,7 +741,8 @@ class Agent:
                 await asyncio.to_thread(runner.drop, sid)
 
     def _remember(self, ids, side=False):
-        self.store.remember_messages(ids, key="btw_msgs" if side else "msgs")
+        """side: False (the main conversation), True (btw) or "hook" (a webhook's own conversation)."""
+        self.store.remember_messages(ids, key="hook_msgs" if side == "hook" else "btw_msgs" if side else "msgs")
 
     async def send(self, text, reply_to=None, side=False):
         """Send a text message as the agent; returns the Telegram message ids."""
@@ -837,6 +842,42 @@ class Agent:
             "response": ((run.result or {}).get("response") or "")[:2000],
             "status": "STOPPED" if run.stopped else (run.result or {}).get("status", "NO_RESULT"),
             "seconds": int(time.time() - run.started), "files": [p for p, _ in files], "tokens": run.tokens,
+            **({"cost_usd": run.cost} if run.cost else {}), **({"limit": run.limited} if run.limited else {})})
+
+    # ── webhooks: an event of a Hermes webhook route, answered in a conversation of its own ──
+
+    def webhook(self, route, text):
+        """Run the event now, next to the chat's turns and outside their queue (one event at a time)."""
+        asyncio.get_running_loop().create_task(self._webhook_turn(route, text), name="alternative-agents-webhook")
+
+    async def _webhook_turn(self, route, text):
+        self.hook_lock = self.hook_lock or asyncio.Lock()
+        async with self.hook_lock:
+            try:
+                await self._hook(route, text)
+            except Exception as e:
+                logger.exception("alternative-agents: webhook %s failed", route)
+                await self.send(f"❌ alternative-agents webhook {route}: {e}", side="hook")
+
+    async def _hook(self, route, text):
+        backend, store = self.backend, self.store
+        state = store.load()
+        run = Run([], store.model(state), store.effort(state), side=True)
+        self.hook_runs.add(run)
+        message = WEBHOOK_HEAD.format(route=route, user=workspace.USER) + text
+        try:
+            prompt = await asyncio.to_thread(backend.prompt, run, message, None)
+            await self._exec(run, prompt, None)
+        finally:
+            self.hook_runs.discard(run)
+        await asyncio.to_thread(backend.finished, run)
+        body, attachments = self._reply(run, False, label=f"🔔 {route}")
+        await self.deliver(body, attachments, None, side="hook")
+        await asyncio.to_thread(store.log_turn, {
+            "webhook": route, "model": run.model, "conversation_id": run.conversation_id, "message": text[:500],
+            "response": ((run.result or {}).get("response") or "")[:2000],
+            "status": "STOPPED" if run.stopped else (run.result or {}).get("status", "NO_RESULT"),
+            "seconds": int(time.time() - run.started), "tokens": run.tokens,
             **({"cost_usd": run.cost} if run.cost else {}), **({"limit": run.limited} if run.limited else {})})
 
     # ── voice replies ──

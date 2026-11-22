@@ -1559,6 +1559,60 @@ class BtwTests(Base):
         self.assertIn("side question", await plugin._cmd_btw(self.agy, ""))
 
 
+def webhook_event(route, text, msg_id="delivery-1"):
+    return SimpleNamespace(
+        text=text, media_urls=[], media_types=[], message_type=SimpleNamespace(value="text"), message_id=msg_id,
+        reply_to_message_id=None, reply_to_text=None, internal=False, allow_gateway_control=False,
+        source=SimpleNamespace(platform=SimpleNamespace(value="webhook"), chat_id=f"webhook:{route}:{msg_id}",
+                               user_id=f"webhook:{route}"))
+
+
+class WebhookTests(Base):
+    async def finish_hooks(self, timeout=20):
+        for _ in range(int(timeout / 0.1)):
+            await asyncio.sleep(0.1)
+            if not [t for t in asyncio.all_tasks() if t.get_name() == "alternative-agents-webhook"]:
+                return
+        raise AssertionError("webhook still running")
+
+    async def test_route_answered_by_its_agent_in_a_conversation_of_its_own(self):
+        self.set(webhooks={"agy-in": "agy", "claude-in": "claude"})
+        store = self.agy.store
+        store.update(conversation_id="main-conv")
+        result = await self.dispatch(webhook_event("agy-in", '{"message": "deploy done"}'))
+        self.assertEqual(result["action"], "skip")
+        await self.finish_hooks()
+        call = self.calls()[-1]
+        self.assertIsNone(call["conversation"])
+        self.assertIn('webhook route "agy-in"', call["prompt"])
+        self.assertIn("deploy done", call["prompt"])
+        reply = self.adapter.sent()[-1][1]
+        self.assertIn("ECHO:", reply)
+        self.assertIn("— 🛸 agy · 🔔 agy-in", reply)
+        state = store.load()
+        self.assertEqual(state["conversation_id"], "main-conv")
+        hook_msg = state["hook_msgs"][-1]
+        self.assertFalse(self.agy.owns(state, hook_msg))
+        self.assertEqual([c["id"] for c in store.conversations()], [])
+        self.assertEqual(json.loads(store.turns_log.read_text().splitlines()[-1])["webhook"], "agy-in")
+
+        # A reply to the answer goes to the main conversation, the answer quoted.
+        await self.dispatch(event("fix it", msg_id="5", reply_to=hook_msg, reply_text="agy's webhook answer"))
+        await self.finish()
+        last = self.calls()[-1]
+        self.assertEqual(last["conversation"], "main-conv")
+        self.assertIn("agy's webhook answer", last["prompt"])
+
+    async def test_other_routes_stay_hermes(self):
+        self.set(webhooks={"agy-in": "agy"})
+        self.assertIsNone(await self.dispatch(webhook_event("agy-job-done", "{}")))
+        self.assertEqual(self.calls(), [])
+
+    def test_setting_drops_unknown_backends(self):
+        cfg = config.load(lambda key, default=None: {"webhooks": {"a": "agy", "b": "gpt"}}.get(key, default))
+        self.assertEqual(cfg["webhooks"], {"a": "agy"})
+
+
 class AgentTests(Base):
     async def test_handoff_seeds_a_new_conversation(self):
         self.agy.store.update(conversation_id="old")

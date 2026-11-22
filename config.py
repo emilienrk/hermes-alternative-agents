@@ -35,6 +35,8 @@ DEFAULTS = {
     "opencode_max_cost_usd": 0.05,
     # /<preset>: {name: {backend, banner, description, bare, run_button}}, prompts being files (presets.py)
     "presets": {},
+    # Hermes webhook routes whose events an agent answers instead of Hermes: {route name: backend}
+    "webhooks": {},
     "run_timeout_seconds": 120,  # a run-button script is killed after this long
     # display
     "react_working": "👀",
@@ -88,6 +90,8 @@ def load(get):
     cfg["opencode_effort"] = str(cfg["opencode_effort"] or "").strip().lower()
     if not isinstance(cfg["presets"], dict):
         cfg["presets"] = {}
+    hooks = cfg["webhooks"] if isinstance(cfg["webhooks"], dict) else {}
+    cfg["webhooks"] = {str(route): backend for route, backend in hooks.items() if backend in BACKENDS}
     cfg["backends"] = [b for b in BACKENDS if b in _as_list(cfg["backends"])]
     cfg["mcp_on_demand"] = [b for b in BACKENDS if b in _as_list(cfg["mcp_on_demand"])]
     cfg["skip_skills"] = _as_list(cfg["skip_skills"])

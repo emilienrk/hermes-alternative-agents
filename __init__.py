@@ -30,6 +30,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from . import backends, config, engine, presets, runner, workspace
+from .state import is_message
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,16 @@ def register(ctx):
 def _target_chat(source):
     return bool(engine.TARGET_CHAT and source is not None and getattr(source.platform, "value", None) == "telegram"
                 and str(source.chat_id) == engine.TARGET_CHAT)
+
+
+def _webhook_agent(source):
+    """(route, agent) when ``source`` is an event of a Hermes webhook route an agent answers (``webhooks``
+    setting), else None. Hermes has already checked the request's signature."""
+    if getattr(source.platform, "value", None) != "webhook":
+        return None
+    route_name = str(getattr(source, "user_id", "") or "").removeprefix("webhook:")
+    agent = engine.AGENTS.get(config.cfg["webhooks"].get(route_name, ""))
+    return (route_name, agent) if agent else None
 
 
 def _target_chat_only(handler):
@@ -195,7 +206,16 @@ async def _on_dispatch(event=None, gateway=None, **_kwargs):
     unsandboxed."""
     try:
         source = getattr(event, "source", None)
-        if source is None or getattr(event, "internal", False) or not getattr(event, "allow_gateway_control", True):
+        if source is None or getattr(event, "internal", False):
+            return None
+        hook = _webhook_agent(source)
+        if hook:
+            if gateway is not None:
+                engine.bind_gateway(gateway)
+            route_name, agent = hook
+            agent.webhook(route_name, event.text or "")
+            return {"action": "skip", "reason": f"alternative-agents webhook {route_name}"}
+        if not getattr(event, "allow_gateway_control", True):
             return None
         if not engine.AGENTS or not _target_chat(source):
             return None
@@ -280,6 +300,10 @@ def route(event, states):
         return None
     if btw_owner:
         return "btw", btw_owner, _job(event, caption, media, True, side=True)
+    hook_owner = next((agents[name] for name, state in states.items()
+                       if name in agents and is_message(state, reply_to, "hook_msgs")), None)
+    if hook_owner:  # a webhook's answer: the main conversation gets it quoted, it never saw it
+        return "job", hook_owner, _job(event, caption, media, False)
     if owner or sticky:
         agent = owner or sticky
         return "job", agent, _job(event, caption, media, owner is agent)

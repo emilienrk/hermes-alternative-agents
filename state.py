@@ -83,7 +83,8 @@ class Store:
 
     def remember_messages(self, ids, key="msgs"):
         """Record Telegram message ids sent by this agent (key: msgs, or btw_msgs for the side
-        conversation), so a reply to one of them reaches the same conversation."""
+        conversation), so a reply to one of them reaches the same conversation; hook_msgs: the webhooks'
+        answers, whose replies go to the main conversation."""
         ids = [str(i) for i in ids if i]
         if not ids:
             return
@@ -128,7 +129,7 @@ class Store:
         convs, opened_by_preset = {}, set()
         for order, turn in enumerate(self.recent_turns()):
             cid = turn.get("conversation_id")
-            if not cid or turn.get("btw") or turn.get("compact"):
+            if not cid or turn.get("btw") or turn.get("compact") or turn.get("webhook"):
                 continue
             if turn.get("preset"):
                 opened_by_preset.add(cid)
