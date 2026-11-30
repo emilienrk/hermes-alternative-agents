@@ -560,7 +560,8 @@ async def _cmd_voice(agent, raw_args: str):
     elif not arg:
         mode = "local" if current == "direct" else "direct"
     else:
-        return f"Invalid voice mode: `{arg}`. Use `direct` ({backend.product}) or `local` (Whisper)."
+        return (f"Invalid voice mode: `{arg}`. Use `direct` ({backend.product}) or `local` (Whisper), "
+                f"or {agent.cmd('voice')} reply off|mirror|always.")
     store.update(voice=mode)
     if mode == "direct":
         return f"🎙 Voice notes → direct mode: the raw audio file goes to {agent.label} ({backend.product})."

@@ -900,7 +900,7 @@ class Agent:
         if not path or ad is None:
             return
         try:
-            res = await ad.send_voice(TARGET_CHAT, path, reply_to=reply_to)
+            res = await ad.send_voice(TARGET_CHAT, path, reply_to=reply_to, is_voice=True)  # MP3 from Hermes TTS: transcoded to a voice bubble
         except Exception:
             logger.exception("alternative-agents: cannot send the voice reply")
             return
