@@ -217,6 +217,7 @@ class Agy(Backend):
             elif status in ("DONE", "ERROR"):
                 run.actions.append(f"{'✓' if status == 'DONE' else '✗'} {desc}")
                 run.current = None
+                run.boundary = True
             run.changed = True
         elif kind == "agent_response" and step.get("text_delta"):
             index = step.get("step_index")
@@ -405,6 +406,7 @@ class Claude(Backend):
                     desc = run.tools.pop(block["tool_use_id"])
                     run.actions.append(f"{'✗' if block.get('is_error') else '✓'} {desc}")
                     run.current = None
+                    run.boundary = not run.tools
                     run.changed = True
         elif kind == "rate_limit_event":
             run.rate_limit = event.get("rate_limit_info") or {}
@@ -643,6 +645,7 @@ class OpenCode(Backend):
             tokens = part.get("tokens") or {}
             run.tokens += int(tokens.get("total") or 0)
             run.cost += float(part.get("cost") or 0)
+            run.boundary = part.get("reason") == "tool-calls"
             if part.get("reason") != "tool-calls":
                 run.result = {"status": "SUCCESS", "response": run.text.get(run.step, "").strip(), "error": "",
                               "usage": tokens}

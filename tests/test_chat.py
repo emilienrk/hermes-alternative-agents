@@ -334,6 +334,35 @@ class TurnTests(Base):
         self.assertIn("2. and this", prompts[1])
         self.assertEqual(self.adapter.sent()[-1][2], "3")
 
+    async def test_message_during_a_turn_joins_it(self):
+        self.mode("steer")
+        await self.dispatch(event("/agy long task", msg_id="1"))
+        await asyncio.sleep(0.5)
+        await self.dispatch(event("/agy also check the tests", msg_id="2"))
+        await self.finish(30)
+        first, second = self.calls()
+        self.assertIsNone(first["conversation"])
+        self.assertEqual(second["conversation"], self.agy.store.load()["conversation_id"])
+        self.assertIn("while you were working", second["prompt"])
+        self.assertIn("also check the tests", second["prompt"])
+        replies = [m for m in self.adapter.sent() if "ECHO:" in m[1]]
+        self.assertEqual(len(replies), 1)  # one answer for both messages
+        self.assertLess(replies[0][1].index("Looking."), replies[0][1].index("ECHO:"))  # said before the pause
+        self.assertEqual(replies[0][2], "2")
+        log = [json.loads(line) for line in self.agy.store.turns_log.read_text().splitlines()]
+        self.assertEqual(len(log), 1)
+        self.assertIn("also check the tests", log[0]["message"])
+
+    async def test_new_conversation_waits_for_the_turn(self):
+        self.mode("steer")
+        await self.dispatch(event("/agy long task", msg_id="1"))
+        await asyncio.sleep(0.5)
+        await self.agy.submit(engine.Job(text="fresh start", message_id="2", new_conversation=True))
+        await self.finish(30)
+        first, second = self.calls()
+        self.assertIsNone(second["conversation"])
+        self.assertNotIn("while you were working", second["prompt"])
+
     async def test_stop_kills_the_turn(self):
         self.mode("slow")
         await self.dispatch(event("/agy attends", msg_id="1"))

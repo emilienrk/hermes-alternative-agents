@@ -43,6 +43,8 @@ RECAP_TURNS = 6
 WEBHOOK_HEAD = ("(Event received on the Hermes webhook route \"{route}\": sent by an application, not typed by "
                 "{user}. Your answer goes to {user}'s Telegram chat.)\n\n")
 TRANSIENT_RETRY_S = 5
+STEER_HEAD = ("(New message from {user} while you were working: you were paused between two actions and your "
+              "work so far is kept. Take it into account, then carry on with the task unless it says otherwise.)\n\n")
 BTW_RECAP_TURNS = 4
 BTW_HEAD = ("Side question (\"btw\"): {user} asks this alongside the main conversation, which another {agent} "
             "may be working on right now: don't touch its work in progress. Recent exchanges of the main "
@@ -83,6 +85,7 @@ class Run:
         self.private = private  # the preset whose conversation this is: deleted once over (forget_private)
         self.started = time.time()
         self.proc = None
+        self.steer = False  # a message waits: pause the agent at its next boundary to hand it over
         self.context = None  # what the backend told the agent of Hermes this turn
         self.reset()
         self.stopped = False
@@ -106,6 +109,8 @@ class Run:
         self.rate_limit = None
         self.context_tokens = 0  # the conversation's size at the last model call (backend.compact_at)
         self.compacted = False
+        self.boundary = False  # the backend saw an action end: the agent can be paused here
+        self.steered = False  # paused for a waiting message (not a failure)
 
     def error_text(self):
         if self.result is not None:
@@ -323,9 +328,18 @@ class Agent:
             self.worker = asyncio.get_running_loop().create_task(
                 self._drain(), name=f"alternative-agents-{self.backend.name}")
             return False
+        run = self.run
+        if run is not None and not run.side and not run.bare and _steers(job):
+            run.steer = True
         if job.message_id and REACT_QUEUED:
             await react(job.message_id, REACT_QUEUED)
         return True
+
+    def _take_steering(self):
+        """The queued messages that join the running turn, oldest first."""
+        cut = next((i for i, job in enumerate(self.queue) if not _steers(job)), len(self.queue))
+        jobs, self.queue[:] = self.queue[:cut], self.queue[cut:]
+        return jobs
 
     def stop(self):
         """Kill the running turn and drop the queue; returns (was_running, dropped)."""
@@ -398,9 +412,25 @@ class Agent:
         side_tasks = [loop.create_task(_typing_loop())]
         if verbose:
             side_tasks.append(loop.create_task(self._status_loop(run, anchor)))
-        notice = ""
+        notice, carried = "", []
         try:
             await self._exec(run, prompt, conv)
+            while run.steered and run.result is None and not run.stopped:
+                said = "\n\n".join(run.text[i].strip() for i in sorted(run.text) if run.text[i].strip())
+                carried += [said] if said else []
+                more = self._take_steering()
+                jobs.extend(more)
+                anchor = next((job.message_id for job in reversed(more) if job.message_id), anchor)
+                note, more_files = await self._compose(more, verbose) if more else ("Carry on.", [])
+                files += more_files
+                message = f"{message}\n\n{note}"
+                shown = shown if private else message
+                conv = store.load().get("conversation_id")
+                note = STEER_HEAD.format(user=workspace.USER) + note
+                prompt = await asyncio.to_thread(backend.prompt, run, note, conv)
+                run.reset()
+                run.steer = any(_steers(job) for job in self.queue)
+                await self._exec(run, prompt, conv)
             saturated = run.failed() and conv and not bare and backend.restart_fresh(run.error_text())
             if saturated and await self._compact(conv, run):
                 run.reset()
@@ -427,6 +457,8 @@ class Agent:
             if not asyncio.current_task().cancelling():  # a gateway shutdown: restart_notice() says it
                 store.update(inflight=None)
 
+        if carried and not run.failed() and run.result:  # what the agent said before each pause
+            run.result["response"] = "\n\n".join([*carried, (run.result.get("response") or "").strip()])
         await asyncio.to_thread(backend.finished, run)
         body, attachments = self._reply(run, verbose, notice)
         if verbose and run.status_msg:
@@ -590,6 +622,11 @@ class Agent:
                 continue
             known = run.conversation_id
             self.backend.on_event(run, event)
+            if run.boundary:
+                run.boundary = False
+                if run.steer and run.result is None and not run.stopped:
+                    run.steered = True  # paused, not stopped: _turn hands it the waiting messages
+                    _kill(proc)
             if not run.limited and run.result is None:  # not once the answer is in
                 run.limited = self.backend.over_limit(run)
                 if run.limited:  # stopped as /x_stop does: the conversation stays, "continue" goes on
@@ -927,6 +964,11 @@ def _transcribe(path):
         logger.exception("alternative-agents: transcription failed")
         return ""
     return (result.get("transcript") or "").strip() if result.get("success") else ""
+
+
+def _steers(job):
+    """Whether a message sent during a turn joins it (see STEER_HEAD) instead of waiting for the next."""
+    return bool(job.message_id) and not (job.preset or job.new_conversation or job.side or job.model or job.effort)
 
 
 def _kill(proc, sig=signal.SIGTERM):

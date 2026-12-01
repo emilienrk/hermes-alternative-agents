@@ -99,10 +99,12 @@ def main():
     emit({"event": "step_update", "step_update": {
         "conversation_id": cid, "step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
         "tool_info": {"name": "run_command", "parameters": {"CommandLine": f"ls {Path.home()}/projects"}}}})
-    time.sleep({"slow": 60, "verbose": 9}.get(mode, 0.2))
+    time.sleep({"slow": 60, "verbose": 9, "steer": 1.5}.get(mode, 0.2))
     emit({"event": "step_update", "step_update": {
         "conversation_id": cid, "step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "run_command",
         "tool_info": {"name": "run_command", "parameters": {"CommandLine": f"ls {Path.home()}/projects"}}}})
+    if mode == "steer" and "while you were working" not in prompt:
+        time.sleep(5)  # more work after that action: a message sent meanwhile pauses it there
     response = f"ECHO:{prompt[-200:]}"
     if mode == "media":
         response += "\n" + (HERE / "media.txt").read_text()
