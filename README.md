@@ -53,9 +53,11 @@ still reaches the agent you reply to, whatever the mode.
 Photos, files and voice notes ride along. Voice notes go to agy as audio (default) or are
 transcribed locally by Hermes' Whisper first (`/agy_voice local`); Claude Code and opencode take no
 audio, so they always get the transcript. A message sent while an agent works joins its turn, as
-with someone you talk to: the agent is paused once its current action ends (never in the middle of
-one), then resumed in the same conversation with your message, and keeps going. You get one answer
-for the whole exchange. Messages that open a new conversation wait for the turn to end.
+with someone you talk to: Claude Code reads it right away, as it does in its own terminal; agy and
+opencode are paused once their current action ends (never in the middle of one), then resumed in
+the same conversation with your message, and keep going. You get one answer for the whole exchange.
+Messages that open a new conversation wait for the turn to end. Claude Code also gets your `rtk`
+hook when `rtk` is installed (shorter command outputs), though none of your other settings.
 
 ## Commands
 

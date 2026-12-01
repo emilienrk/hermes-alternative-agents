@@ -86,6 +86,7 @@ class Run:
         self.started = time.time()
         self.proc = None
         self.steer = False  # a message waits: pause the agent at its next boundary to hand it over
+        self.injected = []  # messages handed to the agent mid-turn (backend.live_input)
         self.context = None  # what the backend told the agent of Hermes this turn
         self.reset()
         self.stopped = False
@@ -111,6 +112,7 @@ class Run:
         self.compacted = False
         self.boundary = False  # the backend saw an action end: the agent can be paused here
         self.steered = False  # paused for a waiting message (not a failure)
+        self.stdin = None  # open while the agent takes messages mid-turn (backend.live_input)
 
     def error_text(self):
         if self.result is not None:
@@ -245,6 +247,7 @@ class Agent:
         self.side_lock = None
         self.hook_runs = set()
         self.hook_lock = None
+        self.inject_lock = None
 
     @property
     def mark(self):
@@ -330,10 +333,32 @@ class Agent:
             return False
         run = self.run
         if run is not None and not run.side and not run.bare and _steers(job):
-            run.steer = True
+            if self.backend.live_input:
+                if run.stdin is not None:
+                    self.queue.remove(job)
+                    asyncio.get_running_loop().create_task(self._inject(run, job))
+                # else: handed over once the agent takes input (_exec)
+            else:
+                run.steer = True
         if job.message_id and REACT_QUEUED:
             await react(job.message_id, REACT_QUEUED)
         return True
+
+    async def _inject(self, run, job):
+        """Hand a message to the agent while it works, as the next message of its turn."""
+        self.inject_lock = self.inject_lock or asyncio.Lock()
+        async with self.inject_lock:  # in the order sent, a voice note's transcription included
+            text, _files = await self._compose([job], False)
+            if run.stdin is not None and not run.stopped:
+                try:
+                    run.stdin.write(self.backend.input_line(text).encode())
+                    await run.stdin.drain()
+                    run.jobs.append(job)
+                    run.injected.append(text)
+                    return
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        await self.submit(job)  # the turn ended meanwhile: the next one takes it
 
     def _take_steering(self):
         """The queued messages that join the running turn, oldest first."""
@@ -457,12 +482,15 @@ class Agent:
             if not asyncio.current_task().cancelling():  # a gateway shutdown: restart_notice() says it
                 store.update(inflight=None)
 
+        if run.injected and not private:
+            shown = "\n\n".join([message, *run.injected])
         if carried and not run.failed() and run.result:  # what the agent said before each pause
             run.result["response"] = "\n\n".join([*carried, (run.result.get("response") or "").strip()])
         await asyncio.to_thread(backend.finished, run)
         body, attachments = self._reply(run, verbose, notice)
         if verbose and run.status_msg:
             await _edit(run.status_msg, self._summary(run))
+        anchor = next((job.message_id for job in reversed(jobs) if job.message_id), anchor)  # incl. injected
         await self.deliver(body, attachments, anchor)
         if private and presets.settings(private)["run_button"] and not run.failed() and run.result:
             await self._offer_scripts(body, anchor)
@@ -590,10 +618,16 @@ class Agent:
             try:
                 proc.stdin.write(stdin.encode())
                 await proc.stdin.drain()
+                if backend.live_input:  # open until its answer: messages sent meanwhile join the turn
+                    run.stdin = proc.stdin
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the process died early: its output says why
             finally:
-                proc.stdin.close()
+                if run.stdin is None:
+                    proc.stdin.close()
+            if run.stdin is not None and not run.side:
+                for job in self._take_steering():
+                    asyncio.get_running_loop().create_task(self._inject(run, job))
         try:
             await asyncio.wait_for(self._read_events(run, proc), max(5.0, HARD_TIMEOUT_S - (time.time() - run.started)))
         except (asyncio.TimeoutError, ValueError):
@@ -602,6 +636,8 @@ class Agent:
         except BaseException:
             _kill(proc)  # the agent must not outlive its turn
             raise
+        finally:
+            _close_input(run)
         try:
             await asyncio.wait_for(proc.wait(), 10)
         except asyncio.TimeoutError:
@@ -622,6 +658,8 @@ class Agent:
                 continue
             known = run.conversation_id
             self.backend.on_event(run, event)
+            if run.result is not None:
+                _close_input(run)  # the turn is over: the agent exits once its input ends
             if run.boundary:
                 run.boundary = False
                 if run.steer and run.result is None and not run.stopped:
@@ -964,6 +1002,15 @@ def _transcribe(path):
         logger.exception("alternative-agents: transcription failed")
         return ""
     return (result.get("transcript") or "").strip() if result.get("success") else ""
+
+
+def _close_input(run):
+    stdin, run.stdin = run.stdin, None
+    if stdin is not None:
+        try:
+            stdin.close()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def _steers(job):

@@ -643,6 +643,20 @@ class ClaudeTests(Base):
     async def finish(self, timeout=20, agent=None):
         await super().finish(timeout, agent or self.claude)
 
+    async def test_message_during_a_turn_goes_straight_in(self):
+        self.mode("steer")
+        await self.dispatch(event("/cc long task", msg_id="1"))
+        await asyncio.sleep(0.6)
+        await self.dispatch(event("/cc also check the tests", msg_id="2"))
+        await self.finish(30)
+        self.assertEqual(len(self.calls()), 1)  # no pause, no second process
+        reply = [m for m in self.adapter.sent() if "ECHO:" in m[1]][-1]
+        self.assertIn("ALSO:also check the tests", reply[1])
+        self.assertEqual(reply[2], "2")
+        args = self.calls()[0]["args"]
+        hooks = json.loads(args[args.index("--settings") + 1]).get("hooks")
+        self.assertEqual(bool(hooks), bool(shutil.which("rtk")))
+
     async def test_turn_and_resume(self):
         store = self.claude.store
         await self.dispatch(event("/cc list my projects", msg_id="7"))

@@ -51,6 +51,7 @@ class Backend:
     restart_notice = ""
     default_mark = ""
     compact_prompt = ""  # the message that makes the agent summarize its conversation ("" if it can't)
+    live_input = False  # takes messages on stdin while it works (input_line); else paused and resumed for them
     compact_at = 0  # tokens: past this size after a turn, the conversation is compacted (0: never)
 
     def __init__(self):
@@ -66,6 +67,9 @@ class Backend:
 
     def _find_bin(self, setting, fallback):
         return os.path.expanduser(setting) if setting else (shutil.which(self.name) or str(fallback))
+
+    def input_line(self, text):
+        raise NotImplementedError
 
     def task_settings(self):
         """What a scheduled task needs besides the plugin settings (task_run.py reads those)."""
@@ -327,6 +331,7 @@ class Claude(Backend):
     default_mark = "✳️"
     can_hear = False
     can_fork = True
+    live_input = True
     restart_notice = "Conversation lost or too long"
     MODELS = (("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable"))
     STORE = Path.home() / ".claude"
@@ -348,6 +353,7 @@ class Claude(Backend):
         self.store.default_model = cfg["claude_model"] or self.default_model
         self.store.default_effort = cfg["claude_effort"]
         self.workspace = workspace.ClaudeWorkspace(self, cfg["claude_workspace"] or "~/claude-chat")
+        self.rtk = shutil.which("rtk")
 
     # ── a turn ──
 
@@ -356,9 +362,13 @@ class Claude(Backend):
 
     def command(self, run, prompt, conv, fork=False):
         ws = self.workspace
-        cmd = [self.bin, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-               "--model", run.model, "--permission-mode", "bypassPermissions",
-               "--setting-sources", "", "--settings", json.dumps(self.SETTINGS),
+        settings = dict(self.SETTINGS)
+        if self.rtk:  # the user's rtk hook, which --setting-sources "" leaves out: shorter command outputs
+            settings["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": f"{self.rtk} hook claude"}]}]}
+        cmd = [self.bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages", "--model", run.model, "--permission-mode", "bypassPermissions",
+               "--setting-sources", "", "--settings", json.dumps(settings),
                "--append-system-prompt-file", str(ws.system_prompt), "--plugin-dir", str(ws.plugin),
                "--strict-mcp-config", "--mcp-config", str(ws.mcp_config),
                "--disallowedTools", ",".join(self.DISALLOWED)]
@@ -366,7 +376,10 @@ class Claude(Backend):
             cmd += ["--effort", run.effort]
         if conv:
             cmd += ["--resume", conv] + (["--fork-session"] if fork else [])
-        return cmd, prompt
+        return cmd, self.input_line(prompt)
+
+    def input_line(self, text):
+        return json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
 
     def forget(self, conversation_id):
         # projects/<workspace>/<id>.jsonl and <id>/, session-env/<id>/, file-history/<id>/, todos/<id>-…
@@ -418,6 +431,9 @@ class Claude(Backend):
             run.tokens = sum(int(usage.get(k) or 0) for k in (
                 "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
             run.cost = float(event.get("total_cost_usd") or 0)
+            said = (run.result or {}).get("response") if (run.result or {}).get("status") == "SUCCESS" else ""
+            if said and not failed:  # a message sent at the very end of the turn got a turn of its own
+                response = f"{said.strip()}\n\n{response}"
             run.result = {"status": "ERROR" if failed else "SUCCESS", "response": "" if failed else response,
                           "error": errors or response or event.get("subtype") or "", "usage": usage}
 

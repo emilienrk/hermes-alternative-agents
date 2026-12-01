@@ -3,6 +3,7 @@
 
 import json
 import os
+import select
 import sys
 import time
 import uuid
@@ -28,7 +29,7 @@ def main():
         print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "pro"}))
         return
     mode = (HERE / "mode.txt").read_text().strip() if (HERE / "mode.txt").exists() else "ok"
-    prompt = sys.stdin.read()
+    prompt = json.loads(sys.stdin.readline())["message"]["content"]
     resume = opt(args, "--resume")
     fork = "--fork-session" in args
     env = {k: os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")}
@@ -59,13 +60,22 @@ def main():
     emit({"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Looking."},
         {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": command, "description": "List"}}]}})
-    time.sleep({"slow": 60, "verbose": 9}.get(mode, 0.2))
+    time.sleep({"slow": 60, "verbose": 9, "steer": 1.5}.get(mode, 0.2))
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "x"}]}})
     response = f"ECHO:{prompt[-200:]}"
+    if mode == "steer":  # messages sent while it worked, taken before it answers
+        ready, _w, _x = select.select([sys.stdin], [], [], 0)
+        while ready:
+            line = sys.stdin.readline()
+            if not line:
+                break
+            response += f"\nALSO:{json.loads(line)['message']['content']}"
+            ready, _w, _x = select.select([sys.stdin], [], [], 0)
     emit({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "total_cost_usd": 0.25,
           "result": f"See [main.py](file://{Path.home()}/main.py).\n{response}",
           "usage": {"input_tokens": 4, "output_tokens": 300, "cache_creation_input_tokens": 700,
                     "cache_read_input_tokens": 50000}})
+    sys.stdin.read()  # like Claude Code with --input-format stream-json: exits once its input ends
 
 
 if __name__ == "__main__":
